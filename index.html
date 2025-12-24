@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>스마트 제비뽑기 좌석배치 v5.0</title>
+    <link href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&display=swap" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.17.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.17.1/firebase-database-compat.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <style>
+        :root { --primary-gray: #4b5563; --bg-gray: #f3f4f6; --highlight-color: #ff4b4b; }
+        body { font-family: 'Gowun Dodum', sans-serif; background-color: var(--bg-gray); margin: 0; padding: 20px; user-select: none; }
+        
+        /* 레이아웃 */
+        #teacher-ui { display: none; gap: 20px; max-width: 1400px; margin: 0 auto; height: 95vh; }
+        #student-ui { display: none; text-align: center; padding-top: 80px; }
+        .left-panel { width: 350px; flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; }
+        .right-panel { flex-grow: 1; display: flex; flex-direction: column; align-items: center; background: #d1d5db; padding: 40px; border-radius: 15px; box-shadow: inset 0 0 20px rgba(0,0,0,0.1); }
+        
+        /* 버튼 스타일 */
+        .btn-rect { width: 100%; padding: 15px; border: 1px solid #374151; font-weight: bold; cursor: pointer; border-radius: 8px; font-size: 1rem; }
+        .btn-dark { background: #374151; color: white; }
+        .btn-light { background: white; color: #374151; border: 1px solid #d1d5db; }
+
+        /* 좌석 스타일 */
+        #seatingGrid { display: grid; gap: 15px; margin-top: 20px; }
+        .seat { width: 100px; height: 100px; perspective: 1000px; }
+        .seat-inner { position: relative; width: 100%; height: 100%; transition: transform 0.6s; transform-style: preserve-3d; }
+        .flipped .seat-inner { transform: rotateY(180deg); }
+        .seat-front, .seat-back { position: absolute; width: 100%; height: 100%; backface-visibility: hidden; border: 2px solid #374151; display: flex; flex-direction: column; align-items: center; justify-content: center; background: white; border-radius: 10px; }
+        .seat-front { transform: rotateY(180deg); background: #ffffff; }
+        .seat-back { background: #9ca3af; color: white; font-size: 2.5rem; font-weight: bold; }
+        .seat-back::after { content: "?"; }
+        .seat.is-none .seat-back::after { content: "X"; color: #ff6b6b; }
+
+        /* 제비뽑기 강조 효과 */
+        .highlight-reveal { z-index: 100; outline: 6px solid var(--highlight-color); box-shadow: 0 0 30px rgba(255, 75, 75, 0.9); animation: pulse 0.8s infinite; }
+        @keyframes pulse { 0% { transform: scale(1); } 50% { transform: scale(1.05); } 100% { transform: scale(1); } }
+
+        /* 학생 화면 */
+        .student-input { width: 200px; padding: 15px; font-size: 1.5rem; border: 2px solid var(--primary-gray); border-radius: 10px; margin-bottom: 20px; text-align: center; }
+        .student-btn { width: 250px; padding: 20px; font-size: 1.3rem; background: var(--primary-gray); color: white; border: none; border-radius: 10px; font-weight: bold; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+<div id="teacher-ui">
+    <div class="left-panel">
+        <h2 style="margin:0; color:#374151;">선생님 관리 도구</h2>
+        <button onclick="openQR()" class="btn-rect btn-dark">📱 학생 접속 QR 코드</button>
+        <div id="qr-area" style="display:none; text-align:center; background:white; padding:15px; border-radius:10px;">
+            <div id="qr-container"></div>
+            <p style="font-size:0.8rem; margin-top:10px;">학생들이  폰으로 스캔하게 하세요</p>
+        </div>
+        
+        <hr style="width:100%; border:0.5px solid #ccc;">
+        
+        <button class="btn-rect btn-dark" onclick="startLottery()" style="background:#ff4b4b; border:none; font-size:1.2rem;">🎲 제비뽑기 시작1111 (초기화)</button>
+        
+        <div style="background:white; padding:15px; border-radius:10px; border:1px solid #d1d5db; margin-top:10px;">
+            <p style="margin-top:0; font-weight:bold;">👥 학생 명단</p>
+            <input type="file" id="excelInput" accept=".xlsx, .xls" style="display:none;" onchange="readExcel(this)">
+            <button class="btn-rect btn-light" onclick="document.getElementById('excelInput').click()">📥 엑셀11 불러오기</button>
+            <div id="studentList" style="max-height:200px; overflow-y:auto; margin:10px 0; border:1px solid #eee; padding:5px;"></div>
+            <button class="btn-rect btn-light" onclick="addStudentRow()">+ 학생 추가</button>
+            <button class="btn-rect btn-light" onclick="saveList()" style="margin-top:5px; background:#e1effe;">💾 명단 저장</button>
+        </div>
+    </div>
+
+    <div class="right-panel">
+        <div style="width:400px; padding:10px; background:#4b5563; color:white; text-align:center; border-radius:5px; font-weight:bold; margin-bottom:30px;">칠 판</div>
+        <div id="seatingGrid"></div>
+    </div>
+</div>
+
+<div id="student-ui">
+    <h1 id="status-msg">자기 자리를 뽑아보세요!</h1>
+    <input type="number" id="myNumber" class="student-input" placeholder="번호 입력">
+    <br>
+    <button onclick="revealMySeat()" id="revealBtn" class="student-btn">자리 확인하기!</button>
+</div>
+
+<script>
+    //
+    // --- 설정 (Firebase) ---
+    const firebaseConfig = {
+        apiKey: "AIzaSyAsCQ-4Kx5Cpiu2IHpRiBWzCQ5SX3qzkdI",
+        authDomain: "smartseating-4a78c.firebaseapp.com",
+        databaseURL: "https://smartseating-4a78c-default-rtdb.firebaseio.com/",
+        projectId: "smartseating-4a78c",
+        storageBucket: "smartseating-4a78c.firebasestorage.app",
+        messagingSenderId: "514146659460",
+        appId: "1:514146659460:web:91038077f453ce87a5e6d1"
+    };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    // 모드 전환
+    const mode = new URLSearchParams(window.location.search).get('mode');
+    if (mode === 'student') {
+        document.getElementById('student-ui').style.display = 'block';
+    } else {
+        document.getElementById('teacher-ui').style.display = 'flex';
+        initTeacher();
+    }
+
+    function initTeacher() {
+        loadList();
+        generateGrid();
+        // 학생이 버튼 눌렀을 때 실시간 감지
+        db.ref('reveal_event').on('value', (snap) => {
+            const data = snap.val();
+            if (data && data.id) {
+                const target = document.querySelector(`.seat[data-id="${data.id}"]`);
+                if (target) {
+                    document.querySelectorAll('.seat').forEach(s => s.classList.remove('highlight-reveal'));
+                    target.classList.add('flipped', 'highlight-reveal');
+                }
+            }
+        });
+    }
+
+    function generateGrid() {
+        const grid = document.getElementById('seatingGrid');
+        grid.style.gridTemplateColumns = `repeat(6, 110px)`;
+        grid.innerHTML = '';
+        for (let i = 0; i < 30; i++) {
+            const seat = document.createElement('div');
+            seat.className = 'seat';
+            seat.innerHTML = `<div class="seat-inner"><div class="seat-back"></div><div class="seat-front"></div></div>`;
+            seat.addEventListener('dblclick', () => seat.classList.toggle('is-none'));
+            grid.appendChild(seat);
+        }
+    }
+
+    function startLottery() {
+        const students = Array.from(document.querySelectorAll('.student-row')).map(row => ({
+            id: row.querySelector('.in-id').value,
+            name: row.querySelector('.in-name').value.trim()
+        })).filter(s => s.name).sort(() => Math.random() - 0.5); // 랜덤 섞기
+
+        const availableSeats = Array.from(document.querySelectorAll('.seat:not(.is-none)'));
+        db.ref('reveal_event').set(null); // Firebase 초기화
+
+        availableSeats.forEach((seat, i) => {
+            seat.classList.remove('flipped', 'highlight-reveal');
+            if (students[i]) {
+                seat.dataset.id = students[i].id;
+                seat.querySelector('.seat-front').innerHTML = `<div style="font-size:0.8rem;color:#666">${students[i].id}</div><div style="font-size:1.2rem;font-weight:bold">${students[i].name}</div>`;
+            } else {
+                delete seat.dataset.id;
+                seat.querySelector('.seat-front').innerHTML = '';
+            }
+        });
+        alert("제비뽑기 준비 완료! 학생들에게 QR코드를 보여주세요.");
+    }
+
+    function openQR() {
+        const area = document.getElementById('qr-area');
+        area.style.display = area.style.display === 'none' ? 'block' : 'none';
+        if (area.style.display === 'block') {
+            const studentUrl = window.location.href.split('?')[0] + '?mode=student';
+            document.getElementById('qr-container').innerHTML = '';
+            new QRCode(document.getElementById('qr-container'), { text: studentUrl, width: 150, height: 150 });
+        }
+    }
+
+    function revealMySeat() {
+        const id = document.getElementById('myNumber').value;
+        if (!id) return alert("번호를 입력하세요!");
+        db.ref('reveal_event').set({ id: id, time: Date.now() });
+        document.getElementById('revealBtn').disabled = true;
+        document.getElementById('revealBtn').innerText = "확인 완료!";
+        document.getElementById('status-msg').innerText = "칠판을 보세요!";
+    }
+
+    // 명단 관리 기능들
+    function addStudentRow(id='', name='') {
+        const div = document.createElement('div'); div.className = 'student-row'; div.style.display = 'flex'; div.style.marginBottom = '2px';
+        div.innerHTML = `<input type="text" class="in-id" value="${id}" style="width:35px"><input type="text" class="in-name" value="${name}" style="flex:1">`;
+        document.getElementById('studentList').appendChild(div);
+    }
+    function saveList() { localStorage.setItem('seat_master_v5', JSON.stringify(Array.from(document.querySelectorAll('.student-row')).map(r => ({ id: r.querySelector('.in-id').value, name: r.querySelector('.in-name').value })))); alert('저장되었습니다.'); }
+    function loadList() { const data = JSON.parse(localStorage.getItem('seat_master_v5') || '[]'); data.forEach(s => addStudentRow(s.id, s.name)); if (data.length === 0) for(let i=0; i<5; i++) addStudentRow(); }
+    function readExcel(input) {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+            const data = new Uint8Array(e.target.result);
+            const workbook = XLSX.read(data, { type: 'array' });
+            const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
+            document.getElementById('studentList').innerHTML = '';
+            rows.forEach(r => addStudentRow(r['번호']||'', r['성명']||r['이름']||''));
+        };
+        reader.readAsArrayBuffer(input.files[0]);
+    }
+</script>
+</body>
+</html>
